@@ -3,6 +3,8 @@
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
 use crate::CompressionType;
+#[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
+use crate::zstd_backend;
 use arrow_buffer::Buffer;
 use arrow_schema::ArrowError;
 use flatbuffers::FlatBufferBuilder;
@@ -52,8 +54,8 @@ pub struct IpcWriteContext {
     fbb: FlatBufferBuilder<'static>,
     /// The lz4 frame block size to build a cached encoder with; `None` selects the default.
     lz4_block_size: Option<Lz4BlockSize>,
-    #[cfg(feature = "zstd")]
-    compressor: Option<zstd::bulk::Compressor<'static>>,
+    #[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
+    compressor: Option<zstd_backend::Compressor>,
     #[cfg(feature = "lz4")]
     lz4_compressor: Option<Lz4Compressor>,
 }
@@ -96,10 +98,10 @@ impl IpcWriteContext {
         }
     }
 
-    #[cfg(feature = "zstd")]
-    fn zstd_compressor(&mut self, level: i32) -> &mut zstd::bulk::Compressor<'static> {
+    #[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
+    fn zstd_compressor(&mut self, level: i32) -> &mut zstd_backend::Compressor {
         self.compressor.get_or_insert_with(|| {
-            zstd::bulk::Compressor::new(level).expect("can use default compression level")
+            zstd_backend::Compressor::new(level).expect("can use default compression level")
         })
     }
 
@@ -115,7 +117,7 @@ impl std::fmt::Debug for IpcWriteContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut ds = f.debug_struct("IpcWriteContext");
 
-        #[cfg(feature = "zstd")]
+        #[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
         ds.field(
             "compressor",
             &self.compressor.as_ref().map(|_| "zstd::bulk::Compressor"),
@@ -141,8 +143,8 @@ pub type CompressionContext = IpcWriteContext;
 /// between subsequent decompression calls to avoid the performance overhead of initialising a new
 /// context for every decompression.
 pub struct DecompressionContext {
-    #[cfg(feature = "zstd")]
-    decompressor: Option<zstd::bulk::Decompressor<'static>>,
+    #[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
+    decompressor: Option<zstd_backend::Decompressor>,
 }
 
 impl DecompressionContext {
@@ -150,10 +152,10 @@ impl DecompressionContext {
         Default::default()
     }
 
-    #[cfg(feature = "zstd")]
-    fn zstd_decompressor(&mut self) -> &mut zstd::bulk::Decompressor<'static> {
+    #[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
+    fn zstd_decompressor(&mut self) -> &mut zstd_backend::Decompressor {
         self.decompressor.get_or_insert_with(|| {
-            zstd::bulk::Decompressor::new().expect("can create zstd decompressor")
+            zstd_backend::Decompressor::new().expect("can create zstd decompressor")
         })
     }
 }
@@ -162,7 +164,7 @@ impl DecompressionContext {
 impl Default for DecompressionContext {
     fn default() -> Self {
         DecompressionContext {
-            #[cfg(feature = "zstd")]
+            #[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
             decompressor: None,
         }
     }
@@ -172,7 +174,7 @@ impl std::fmt::Debug for DecompressionContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut ds = f.debug_struct("DecompressionContext");
 
-        #[cfg(feature = "zstd")]
+        #[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
         ds.field(
             "decompressor",
             &self
@@ -442,26 +444,21 @@ fn decompress_lz4(_input: &[u8], _decompressed_size: usize) -> Result<Vec<u8>, A
     ))
 }
 
-#[cfg(feature = "zstd")]
+#[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
 fn compress_zstd(
     input: &[u8],
     output: &mut Vec<u8>,
     context: &mut IpcWriteContext,
     level: i32,
 ) -> Result<(), ArrowError> {
-    let start = output.len();
-    output.reserve(zstd::zstd_safe::compress_bound(input.len()));
-
-    let mut cursor = std::io::Cursor::new(output);
-    cursor.set_position(start as u64);
     context
         .zstd_compressor(level)
-        .compress_to_buffer(input, &mut cursor)?;
+        .compress_append(input, output)?;
 
     Ok(())
 }
 
-#[cfg(not(feature = "zstd"))]
+#[cfg(not(any(feature = "zstd", feature = "zstd-mzstd")))]
 fn compress_zstd(
     _input: &[u8],
     _output: &mut Vec<u8>,
@@ -473,7 +470,7 @@ fn compress_zstd(
     ))
 }
 
-#[cfg(feature = "zstd")]
+#[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
 fn decompress_zstd(
     input: &[u8],
     decompressed_size: usize,
@@ -482,21 +479,19 @@ fn decompress_zstd(
     if decompressed_size > crate::reader::MAX_PREALLOC_BYTES {
         // The bulk decompressor writes into a buffer reserved up front, so stream instead.
         use std::io::Read;
-        let mut output =
-            Vec::with_capacity(decompressed_size.min(crate::reader::MAX_PREALLOC_BYTES));
-        let mut decoder = zstd::stream::read::Decoder::with_buffer(input)?;
-        decoder
-            .by_ref()
-            .take(decompressed_size as u64)
-            .read_to_end(&mut output)?;
+        return zstd_backend::with_reader(input, |decoder| {
+            let mut output =
+                Vec::with_capacity(decompressed_size.min(crate::reader::MAX_PREALLOC_BYTES));
+            Read::take(&mut *decoder, decompressed_size as u64).read_to_end(&mut output)?;
 
-        // Probe without growing `output` to reject data exceeding the advertised size.
-        if decoder.read(&mut [0])? != 0 {
-            return Err(ArrowError::IpcError(format!(
-                "ZSTD decompressed buffer exceeds advertised size of {decompressed_size}"
-            )));
-        }
-        return Ok(output);
+            // Probe without growing `output` to reject data exceeding the advertised size.
+            if decoder.read(&mut [0])? != 0 {
+                return Err(ArrowError::IpcError(format!(
+                    "ZSTD decompressed buffer exceeds advertised size of {decompressed_size}"
+                )));
+            }
+            Ok(output)
+        });
     }
     let output = context
         .zstd_decompressor()
@@ -504,7 +499,7 @@ fn decompress_zstd(
     Ok(output)
 }
 
-#[cfg(not(feature = "zstd"))]
+#[cfg(not(any(feature = "zstd", feature = "zstd-mzstd")))]
 fn decompress_zstd(
     _input: &[u8],
     _decompressed_size: usize,
@@ -594,8 +589,114 @@ mod tests {
         }
     }
 
+    /// Counts the allocations of the calling thread. A C library's own `malloc` calls do not
+    /// pass through it.
+    #[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
+    mod counting {
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::cell::Cell;
+
+        thread_local! {
+            static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
+        }
+
+        pub(super) struct CountingAllocator;
+
+        fn count() {
+            let _ = ALLOCATIONS.try_with(|allocations| allocations.set(allocations.get() + 1));
+        }
+
+        /// The number of allocations the calling thread made while running `f`.
+        pub(super) fn allocations_in(f: impl FnOnce()) -> u64 {
+            let before = ALLOCATIONS.with(Cell::get);
+            f();
+            ALLOCATIONS.with(Cell::get) - before
+        }
+
+        // SAFETY: every call is passed on to the system allocator unchanged.
+        unsafe impl GlobalAlloc for CountingAllocator {
+            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+                count();
+                unsafe { System.alloc(layout) }
+            }
+
+            unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+                count();
+                unsafe { System.alloc_zeroed(layout) }
+            }
+
+            unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+                count();
+                unsafe { System.realloc(ptr, layout, new_size) }
+            }
+
+            unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+                unsafe { System.dealloc(ptr, layout) }
+            }
+        }
+    }
+
+    #[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
+    #[global_allocator]
+    static ALLOCATOR: counting::CountingAllocator = counting::CountingAllocator;
+
+    /// One kept context writes frames straight into the caller's vector and decodes each frame
+    /// straight into the one vector that becomes the array's buffer.
     #[test]
-    #[cfg(feature = "zstd")]
+    #[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
+    fn test_zstd_kept_context_does_not_allocate_per_frame() {
+        const FRAMES: u64 = 100;
+        let codec = super::CompressionCodec::Zstd(super::DEFAULT_ZSTD_COMPRESSION_LEVEL);
+        // A buffer of one block and a buffer of several blocks.
+        let inputs: Vec<Vec<u8>> = [64 * 1024, 1024 * 1024]
+            .into_iter()
+            .map(|len: u32| {
+                (0..len / 4)
+                    .flat_map(|i| (i % 1000).to_le_bytes())
+                    .collect()
+            })
+            .collect();
+
+        let mut write_context = super::IpcWriteContext::default();
+        let mut read_context = super::DecompressionContext::default();
+        let mut frames: Vec<Vec<u8>> = vec![Vec::new(); inputs.len()];
+        // Warm up: the contexts and the output vectors grow to their working size.
+        for _ in 0..2 {
+            for (input, frame) in inputs.iter().zip(&mut frames) {
+                frame.clear();
+                codec.compress(input, frame, &mut write_context).unwrap();
+                let output = codec
+                    .decompress(frame, input.len(), &mut read_context)
+                    .unwrap();
+                assert_eq!(input, &output);
+            }
+        }
+
+        let written = counting::allocations_in(|| {
+            for _ in 0..FRAMES / 2 {
+                for (input, frame) in inputs.iter().zip(&mut frames) {
+                    frame.clear();
+                    codec.compress(input, frame, &mut write_context).unwrap();
+                }
+            }
+        });
+        assert_eq!(written, 0, "allocations while writing {FRAMES} frames");
+
+        let read = counting::allocations_in(|| {
+            for _ in 0..FRAMES / 2 {
+                for (input, frame) in inputs.iter().zip(&frames) {
+                    let output = codec
+                        .decompress(frame, input.len(), &mut read_context)
+                        .unwrap();
+                    assert_eq!(output.len(), input.len());
+                }
+            }
+        });
+        assert_eq!(read, FRAMES, "one buffer for each of {FRAMES} frames read");
+    }
+
+    #[test]
+    #[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
     fn test_zstd_compression() {
         let input_bytes = b"hello zstd";
         let codec = super::CompressionCodec::Zstd(super::DEFAULT_ZSTD_COMPRESSION_LEVEL);
@@ -613,15 +714,48 @@ mod tests {
         assert_eq!(input_bytes, result.as_slice());
     }
 
+    /// The `mzstd` backend writes the frames the C library writes, and reads the C library's.
+    #[test]
+    #[cfg(all(feature = "zstd-mzstd", not(feature = "zstd")))]
+    fn test_zstd_mzstd_frames_equal_c_library() {
+        let mut input = Vec::new();
+        for i in 0..20_000u32 {
+            input.extend_from_slice(&(i % 977).to_le_bytes());
+            input.extend_from_slice(format!("value-{}", i / 13).as_bytes());
+        }
+        for level in [-5, 1, 3, 9, 19] {
+            let codec = super::CompressionCodec::Zstd(level);
+            let expected = zstd::bulk::compress(&input, level).unwrap();
+            // A reused context writes the same frame again.
+            let mut context = super::IpcWriteContext::default();
+            for _ in 0..3 {
+                let mut output = vec![1, 2, 3];
+                codec.compress(&input, &mut output, &mut context).unwrap();
+                assert_eq!(&output[..3], &[1, 2, 3], "level {level}");
+                assert_eq!(&output[3..], &expected[..], "level {level}");
+            }
+
+            let result = codec
+                .decompress(&expected, input.len(), &mut Default::default())
+                .unwrap();
+            assert_eq!(result, input, "level {level}");
+            assert!(
+                codec
+                    .decompress(&expected, input.len() / 2, &mut Default::default())
+                    .is_err()
+            );
+        }
+    }
+
     /// A buffer larger than `MAX_PREALLOC_BYTES` round-trips, and a size its data does not back fails.
     #[test]
-    #[cfg(any(feature = "lz4", feature = "zstd"))]
+    #[cfg(any(feature = "lz4", feature = "zstd", feature = "zstd-mzstd"))]
     fn test_decompression_beyond_prealloc() {
         let input = vec![7u8; crate::reader::MAX_PREALLOC_BYTES + 2];
         for codec in [
             #[cfg(feature = "lz4")]
             super::CompressionCodec::Lz4Frame,
-            #[cfg(feature = "zstd")]
+            #[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
             super::CompressionCodec::Zstd(super::DEFAULT_ZSTD_COMPRESSION_LEVEL),
         ] {
             let mut compressed = Vec::new();
