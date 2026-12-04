@@ -43,6 +43,8 @@ pub mod reader;
 pub mod writer;
 
 mod compression;
+#[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
+mod zstd_backend;
 
 #[cfg(test)]
 mod tests;
