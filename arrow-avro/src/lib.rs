@@ -207,6 +207,8 @@
 //! - `deflate` — enable DEFLATE block compression (via `flate2`).
 //! - `snappy` — enable Snappy block compression with 4‑byte BE CRC32 (per Avro).
 //! - `zstd` — enable Zstandard block compression.
+//! - `zstd-mzstd` — enable Zstandard block compression through the pure-Rust `mzstd` crate
+//!   instead of the C library. With both features enabled, the C library is used.
 //! - `bzip2` — enable BZip2 block compression.
 //! - `xz` — enable XZ/LZMA block compression.
 //!
