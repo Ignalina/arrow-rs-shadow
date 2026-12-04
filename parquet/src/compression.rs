@@ -148,14 +148,19 @@ pub fn create_codec(codec: CodecType, _options: &CodecOptions) -> Result<Option<
             feature = "flate2",
             feature = "lz4",
             feature = "snap",
-            feature = "zstd"
+            feature = "zstd",
+            feature = "zstd-mzstd"
         ),
         expect(unreachable_code)
     )]
     #[cfg_attr(
         all(
             not(test),
-            not(all(feature = "brotli", feature = "flate2", feature = "zstd"))
+            not(all(
+                feature = "brotli",
+                feature = "flate2",
+                any(feature = "zstd", feature = "zstd-mzstd")
+            ))
         ),
         expect(unused_variables)
     )]
@@ -191,7 +196,7 @@ pub fn create_codec(codec: CodecType, _options: &CodecOptions) -> Result<Option<
             ))
         }
         CodecType::ZSTD(level) => {
-            #[cfg(any(feature = "zstd", test))]
+            #[cfg(any(feature = "zstd", feature = "zstd-mzstd", test))]
             return Ok(Some(Box::new(ZSTDCodec::new(level))));
             Err(ParquetError::General(
                 "Disabled feature at compile time: zstd".into(),
@@ -514,22 +519,24 @@ mod lz4_codec {
 #[cfg(all(feature = "experimental", any(feature = "lz4", test)))]
 pub use lz4_codec::*;
 
-#[cfg(any(feature = "zstd", test))]
+#[cfg(any(feature = "zstd", feature = "zstd-mzstd", test))]
 mod zstd_codec {
     use crate::compression::{Codec, ZstdLevel};
     use crate::errors::Result;
-    use std::io::Cursor;
 
     /// Codec for Zstandard compression algorithm.
     ///
-    /// Uses `zstd::bulk` API with reusable compressor/decompressor contexts
-    /// to avoid the overhead of reinitializing contexts for each operation.
+    /// Uses reusable compressor/decompressor contexts to avoid the overhead of
+    /// reinitializing contexts for each operation. The `zstd` feature backs
+    /// them with the C library (`zstd::bulk`); the `zstd-mzstd` feature with
+    /// the pure-Rust `mzstd` crate, which writes the same frames. With both
+    /// features enabled the C library is used.
     pub struct ZSTDCodec {
         level: ZstdLevel,
         // Created on first use, because writers only compress and readers only
         // decompress.
-        compressor: Option<zstd::bulk::Compressor<'static>>,
-        decompressor: Option<zstd::bulk::Decompressor<'static>>,
+        compressor: Option<backend::Compressor>,
+        decompressor: Option<backend::Decompressor>,
     }
 
     impl ZSTDCodec {
@@ -550,48 +557,178 @@ mod zstd_codec {
             output_buf: &mut Vec<u8>,
             uncompress_size: Option<usize>,
         ) -> Result<usize> {
-            let offset = output_buf.len();
             let len = uncompress_size
                 .or_else(|| {
                     // Get the decompressed size from the zstd frame header
-                    zstd::zstd_safe::get_frame_content_size(input_buf)
-                        .ok()
-                        .flatten()
-                        .map(|size| size as usize)
+                    backend::frame_content_size(input_buf).map(|size| size as usize)
                 })
                 .unwrap_or_else(|| input_buf.len().saturating_mul(4));
             output_buf.reserve(len);
 
-            let mut cursor = Cursor::new(output_buf);
-            cursor.set_position(offset as u64);
             let len = self
                 .decompressor
                 .get_or_insert_with(|| {
-                    zstd::bulk::Decompressor::new().expect("can create zstd decompressor")
+                    backend::Decompressor::new().expect("can create zstd decompressor")
                 })
-                .decompress_to_buffer(input_buf, &mut cursor)?;
+                .decompress_append(input_buf, output_buf)?;
             Ok(len)
         }
 
         fn compress(&mut self, input_buf: &[u8], output_buf: &mut Vec<u8>) -> Result<()> {
-            let offset = output_buf.len();
-            let len = zstd::zstd_safe::compress_bound(input_buf.len());
-            output_buf.reserve(len);
-
-            let mut cursor = Cursor::new(output_buf);
-            cursor.set_position(offset as u64);
-            let _written = self
-                .compressor
+            self.compressor
                 .get_or_insert_with(|| {
-                    zstd::bulk::Compressor::new(self.level.compression_level())
+                    backend::Compressor::new(self.level.compression_level())
                         .expect("valid zstd compression level")
                 })
-                .compress_to_buffer(input_buf, &mut cursor)?;
+                .compress_append(input_buf, output_buf)?;
             Ok(())
         }
     }
+
+    /// The C library, through the `zstd` crate. Tests fall back to it (it is
+    /// a dev-dependency) when no zstd feature is enabled.
+    #[cfg(any(feature = "zstd", all(test, not(feature = "zstd-mzstd"))))]
+    mod backend {
+        use std::io::{self, Cursor};
+
+        pub(super) struct Compressor(zstd::bulk::Compressor<'static>);
+
+        impl Compressor {
+            pub(super) fn new(level: i32) -> io::Result<Self> {
+                zstd::bulk::Compressor::new(level).map(Self)
+            }
+
+            /// Appends one frame holding `input` to `output`.
+            pub(super) fn compress_append(
+                &mut self,
+                input: &[u8],
+                output: &mut Vec<u8>,
+            ) -> io::Result<()> {
+                let offset = output.len();
+                output.reserve(zstd::zstd_safe::compress_bound(input.len()));
+
+                let mut cursor = Cursor::new(output);
+                cursor.set_position(offset as u64);
+                self.0.compress_to_buffer(input, &mut cursor)?;
+                Ok(())
+            }
+        }
+
+        pub(super) struct Decompressor(zstd::bulk::Decompressor<'static>);
+
+        impl Decompressor {
+            pub(super) fn new() -> io::Result<Self> {
+                zstd::bulk::Decompressor::new().map(Self)
+            }
+
+            /// Appends the content of `input` to `output`, within the capacity
+            /// `output` already has, and returns its length.
+            pub(super) fn decompress_append(
+                &mut self,
+                input: &[u8],
+                output: &mut Vec<u8>,
+            ) -> io::Result<usize> {
+                let offset = output.len();
+                let mut cursor = Cursor::new(output);
+                cursor.set_position(offset as u64);
+                self.0.decompress_to_buffer(input, &mut cursor)
+            }
+        }
+
+        /// The content size the frame header of `input` declares, if any.
+        pub(super) fn frame_content_size(input: &[u8]) -> Option<u64> {
+            zstd::zstd_safe::get_frame_content_size(input)
+                .ok()
+                .flatten()
+        }
+    }
+
+    /// The pure-Rust `mzstd` crate.
+    #[cfg(all(feature = "zstd-mzstd", not(feature = "zstd")))]
+    mod backend {
+        use mzstd::decompressor::{FrameHeaderInfo, FrameKind};
+        use mzstd::{DecodeLimits, DecoderConfig, EncoderConfig, FrameFormat, Level};
+        use std::io;
+
+        pub(super) struct Compressor(mzstd::Compressor);
+
+        impl Compressor {
+            pub(super) fn new(level: i32) -> io::Result<Self> {
+                // As the C library reads a level: 0 is the default, others are
+                // clamped to the range.
+                let level = match level {
+                    0 => Level::DEFAULT,
+                    level => Level::try_from(level.clamp(Level::MIN.get(), Level::MAX.get()))
+                        .map_err(io::Error::other)?,
+                };
+                mzstd::Compressor::new(EncoderConfig::new().with_level(level))
+                    .map(Self)
+                    .map_err(io::Error::other)
+            }
+
+            /// Appends one frame holding `input` to `output`.
+            pub(super) fn compress_append(
+                &mut self,
+                input: &[u8],
+                output: &mut Vec<u8>,
+            ) -> io::Result<()> {
+                let bound = mzstd::Compressor::max_compressed_size(input.len())
+                    .map_err(io::Error::other)?;
+                output.reserve(bound);
+                // The frame is written straight into the spare capacity: no
+                // temporary buffer and no zero-fill of the bound.
+                let written = self
+                    .0
+                    .compress_to_uninit(input, output.spare_capacity_mut())
+                    .map_err(io::Error::other)?;
+                // SAFETY: `compress_to_uninit` initialized the first `written`
+                // bytes of the spare capacity.
+                unsafe { output.set_len(output.len() + written) };
+                Ok(())
+            }
+        }
+
+        pub(super) struct Decompressor(mzstd::Decompressor);
+
+        impl Decompressor {
+            pub(super) fn new() -> io::Result<Self> {
+                // One-shot decoding accepts every window a frame can declare,
+                // as the C library's does; the output buffer bounds the memory.
+                let limits = DecodeLimits::default().with_unbounded_window();
+                Ok(Self(mzstd::Decompressor::new(
+                    DecoderConfig::default().with_limits(limits),
+                )))
+            }
+
+            /// Appends the content of `input` to `output`, within the capacity
+            /// `output` already has, and returns its length.
+            pub(super) fn decompress_append(
+                &mut self,
+                input: &[u8],
+                output: &mut Vec<u8>,
+            ) -> io::Result<usize> {
+                // The content is decoded straight into the spare capacity.
+                let written = self
+                    .0
+                    .decompress_to_uninit(input, output.spare_capacity_mut())?;
+                // SAFETY: `decompress_to_uninit` initialized the first `written`
+                // bytes of the spare capacity.
+                unsafe { output.set_len(output.len() + written) };
+                Ok(written)
+            }
+        }
+
+        /// The content size the frame header of `input` declares, if any.
+        pub(super) fn frame_content_size(input: &[u8]) -> Option<u64> {
+            let header = FrameHeaderInfo::parse(input, FrameFormat::Standard).ok()?;
+            match header.kind {
+                FrameKind::Skippable => Some(0),
+                _ => header.content_size,
+            }
+        }
+    }
 }
-#[cfg(any(feature = "zstd", test))]
+#[cfg(any(feature = "zstd", feature = "zstd-mzstd", test))]
 pub use zstd_codec::*;
 
 /// Represents a valid zstd compression level.
@@ -951,6 +1088,44 @@ mod tests {
     #[cfg_attr(miri, ignore)] // Takes too long
     fn test_codec_lz4() {
         test_codec_with_size(CodecType::LZ4);
+    }
+
+    /// The `mzstd` backend writes the frames the C library writes, and reads the C library's.
+    #[test]
+    #[cfg(all(feature = "zstd-mzstd", not(feature = "zstd")))]
+    fn test_codec_zstd_mzstd_frames_equal_c_library() {
+        let mut data = Vec::new();
+        for i in 0..20_000u32 {
+            data.extend_from_slice(&(i % 977).to_le_bytes());
+            data.extend_from_slice(format!("value-{}", i / 13).as_bytes());
+        }
+        for level in [-5, 1, 3, 9, 19] {
+            let expected = zstd::bulk::compress(&data, level).unwrap();
+            let mut codec = ZSTDCodec::new(ZstdLevel::try_new(level).unwrap());
+            let mut compressed = vec![1, 2, 3];
+            codec.compress(&data, &mut compressed).unwrap();
+            assert_eq!(&compressed[..3], &[1, 2, 3], "level {level}");
+            assert_eq!(&compressed[3..], &expected[..], "level {level}");
+
+            // With the size from the frame header, with the size given, and with one too small.
+            let mut decompressed = vec![7];
+            let len = codec
+                .decompress(&expected, &mut decompressed, None)
+                .unwrap();
+            assert_eq!(len, data.len());
+            assert_eq!(&decompressed[1..], &data[..]);
+            let mut decompressed = Vec::new();
+            codec
+                .decompress(&expected, &mut decompressed, Some(data.len()))
+                .unwrap();
+            assert_eq!(decompressed, data);
+            let mut decompressed = Vec::new();
+            assert!(
+                codec
+                    .decompress(&expected, &mut decompressed, Some(data.len() / 2))
+                    .is_err()
+            );
+        }
     }
 
     #[test]

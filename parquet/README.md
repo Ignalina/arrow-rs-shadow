@@ -45,6 +45,7 @@ The `parquet` crate provides the following features which may be enabled in your
 - `flate2` (default) - support for Parquet using `gzip` compression
 - `lz4` (default) - support for Parquet using `lz4` compression
 - `zstd` (default) - support for Parquet using `zstd` compression
+- `zstd-mzstd` - `zstd` compression through the pure-Rust `mzstd` crate instead of the C library (the same frames; the C library is used when `zstd` is enabled as well)
 - `snap` (default) - support for Parquet using `snappy` compression
 - `cli` - parquet [CLI tools](https://github.com/apache/arrow-rs/tree/main/parquet/src/bin)
 - `crc` - enables functionality to automatically verify checksums of each page (if present) when decoding
