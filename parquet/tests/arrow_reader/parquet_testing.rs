@@ -12,7 +12,7 @@ use arrow_array::Float64Array;
 use arrow_array::cast::AsArray;
 #[cfg(feature = "flate2")]
 use arrow_array::types::{Decimal128Type, Float16Type};
-#[cfg(any(feature = "flate2", feature = "zstd"))]
+#[cfg(any(feature = "flate2", feature = "zstd", feature = "zstd-mzstd"))]
 use arrow_array::types::{Float32Type, Float64Type};
 use arrow_array::{
     Array, ArrayRef, BinaryArray, Int32Array, Int64Array, ListArray, RecordBatch, StringArray,
@@ -380,7 +380,7 @@ fn test_read_float16_zeros_file() {
 }
 
 #[test]
-#[cfg(feature = "zstd")]
+#[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
 #[cfg_attr(miri, ignore)] // Zstd calls native C functions unsupported by Miri
 fn test_read_float32_float64_byte_stream_split() {
     let path = format!(

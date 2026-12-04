@@ -816,7 +816,7 @@ mod tests {
             // Compression codecs are unsupported by Miri
             #[cfg(all(feature = "snappy", not(miri)))]
             "avro/alltypes_plain.snappy.avro",
-            #[cfg(all(feature = "zstd", not(miri)))]
+            #[cfg(all(any(feature = "zstd", feature = "zstd-mzstd"), not(miri)))]
             "avro/alltypes_plain.zstandard.avro",
             #[cfg(all(feature = "bzip2", not(miri)))]
             "avro/alltypes_plain.bzip2.avro",

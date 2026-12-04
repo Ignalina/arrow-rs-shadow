@@ -45,12 +45,16 @@ jobs:
         run: cargo test -p arrow-cast --all-features
       - name: Test arrow-ipc
         run: cargo test -p arrow-ipc --all-features
+      - name: Test arrow-ipc with the pure-Rust zstd backend
+        run: cargo test -p arrow-ipc --features lz4,zstd-mzstd
       - name: Test arrow-csv
         run: cargo test -p arrow-csv --all-features
       - name: Test arrow-json
         run: cargo test -p arrow-json --all-features
       - name: Test arrow-avro
         run: cargo test -p arrow-avro --all-features
+      - name: Test arrow-avro with the pure-Rust zstd backend
+        run: cargo test -p arrow-avro --no-default-features --features deflate,snappy,zstd-mzstd,bzip2,xz
       - name: Test arrow-string
         run: cargo test -p arrow-string --all-features
       - name: Test arrow-ord
@@ -203,12 +207,16 @@ jobs:
         run: cargo clippy -p arrow-cast --all-targets --all-features -- -D warnings
       - name: Clippy arrow-ipc
         run: cargo clippy -p arrow-ipc --all-targets --all-features -- -D warnings
+      - name: Clippy arrow-ipc with the pure-Rust zstd backend
+        run: cargo clippy -p arrow-ipc --all-targets --features lz4,zstd-mzstd -- -D warnings
       - name: Clippy arrow-csv
         run: cargo clippy -p arrow-csv --all-targets --all-features -- -D warnings
       - name: Clippy arrow-json
         run: cargo clippy -p arrow-json --all-targets --all-features -- -D warnings
       - name: Clippy arrow-avro
         run: cargo clippy -p arrow-avro --all-targets --all-features -- -D warnings
+      - name: Clippy arrow-avro with the pure-Rust zstd backend
+        run: cargo clippy -p arrow-avro --all-targets --no-default-features --features deflate,snappy,zstd-mzstd,bzip2,xz -- -D warnings
       - name: Clippy arrow-string
         run: cargo clippy -p arrow-string --all-targets --all-features -- -D warnings
       - name: Clippy arrow-ord

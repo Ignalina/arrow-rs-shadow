@@ -37,6 +37,8 @@ jobs:
         run: cargo test -p parquet
       - name: Test --all-features
         run: cargo test -p parquet --all-features
+      - name: Test with the pure-Rust zstd backend
+        run: cargo test -p parquet --no-default-features --features arrow,snap,brotli,flate2-zlib-rs,lz4,zstd-mzstd,base64,simdutf8,experimental
       - name: Test parquet-variant
         run: cargo test -p parquet-variant
       - name: Test parquet-variant-json
@@ -211,6 +213,8 @@ jobs:
         run: rustup component add clippy
       - name: Run clippy
         run: cargo clippy -p parquet --all-targets --all-features -- -D warnings
+      - name: Run clippy with the pure-Rust zstd backend
+        run: cargo clippy -p parquet --all-targets --no-default-features --features arrow,snap,brotli,flate2-zlib-rs,lz4,zstd-mzstd,base64,simdutf8,experimental -- -D warnings
       - name: Run clippy (parquet_derive)
         run: cargo clippy -p parquet_derive --all-features -- -D warnings
       - name: Run clippy (parquet-variant)
