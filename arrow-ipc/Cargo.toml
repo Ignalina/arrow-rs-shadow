@@ -30,7 +30,7 @@ arrow-select = { workspace = true}
 flatbuffers = { version = "25.2.10", default-features = false }
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "frame"], optional = true }
 zstd = { version = "0.14.3", default-features = false, optional = true }
-mzstd = { git = "https://github.com/Ignalina/mzstd-shadow", branch = "speed-dense-sequences", default-features = false, features = ["std", "compression", "decompression"], optional = true }
+mzstd = { version = "0.2.17", git = "https://github.com/Ignalina/mzstd-shadow", branch = "decode-short-offset", default-features = false, features = ["std", "compression", "decompression"], optional = true }
 
 [features]
 default = []

@@ -2327,7 +2327,7 @@ checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 [[package]]
 name = "mzstd"
 version = "0.2.17"
-source = "git+https://github.com/Ignalina/mzstd-shadow?branch=speed-dense-sequences#09bfe4d2e500d42ad2033c3b8e407976f1c54c51"
+source = "git+https://github.com/Ignalina/mzstd-shadow?branch=decode-short-offset#b3401a8ba178f0036fd2d59816b2af8c0b20fd20"
 dependencies = [
  "borrowed-buf",
  "branches",
