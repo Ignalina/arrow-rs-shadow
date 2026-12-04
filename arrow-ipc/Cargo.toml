@@ -30,10 +30,14 @@ arrow-select = { workspace = true}
 flatbuffers = { version = "25.2.10", default-features = false }
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "frame"], optional = true }
 zstd = { version = "0.14.3", default-features = false, optional = true }
+mzstd = { git = "https://github.com/Ignalina/mzstd-shadow", branch = "speed-dense-sequences", default-features = false, features = ["std", "compression", "decompression"], optional = true }
 
 [features]
 default = []
 lz4 = ["lz4_flex"]
+# zstd through the pure-Rust `mzstd` crate instead of the C library. It writes the same
+# frames as `zstd`. With both features enabled, the C library is used.
+zstd-mzstd = ["dep:mzstd"]
 
 [dev-dependencies]
 criterion = { workspace = true }
@@ -42,6 +46,8 @@ tempfile = "3.3"
 memmap2 = "0.9.3"
 bytes = "1.9"
 tokio = { version = "1.0", default-features = false, features = ["macros", "rt", "io-util"] }
+# the C library, to compare the `zstd-mzstd` backend's frames with
+zstd = { version = "0.14.3", default-features = false }
 
 [[bench]]
 name = "ipc_writer"

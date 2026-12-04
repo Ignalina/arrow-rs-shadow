@@ -499,16 +499,16 @@ impl IpcWriteOptions {
         self.batch_lz4_block_size.unwrap_or(Lz4BlockSize::DEFAULT)
     }
 
-    #[cfg(not(feature = "zstd"))]
+    #[cfg(not(any(feature = "zstd", feature = "zstd-mzstd")))]
     fn check_zstd_level(self, _level: i32) -> Result<Self, ArrowError> {
         Err(ArrowError::InvalidArgumentError(
             "zstd IPC compression requires the zstd feature".to_string(),
         ))
     }
 
-    #[cfg(feature = "zstd")]
+    #[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
     fn check_zstd_level(self, level: i32) -> Result<Self, ArrowError> {
-        let range = zstd::compression_level_range();
+        let range = crate::zstd_backend::compression_level_range();
         if !range.contains(&level) {
             return Err(ArrowError::InvalidArgumentError(format!(
                 "ZSTD compression level must be between {} and {}, got {}",
@@ -3344,7 +3344,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "zstd")]
+    #[cfg(any(feature = "zstd", feature = "zstd-mzstd"))]
     fn test_write_file_with_zstd_compression() {
         let schema = Schema::new(vec![Field::new("field1", DataType::Int32, true)]);
         let values: Vec<Option<i32>> = vec![Some(12), Some(1)];
