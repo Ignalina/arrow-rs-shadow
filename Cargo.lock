@@ -2338,7 +2338,7 @@ dependencies = [
  "branches",
  "fearless_simd",
  "fearless_simd_macros",
- "thiserror 2.0.21",
+ "thiserror 2.0.19",
 ]
 
 [[package]]
