@@ -7,6 +7,7 @@ use arrow_schema::ArrowError;
 #[cfg(any(
     feature = "deflate",
     feature = "zstd",
+    feature = "zstd-mzstd",
     feature = "bzip2",
     feature = "xz"
 ))]
@@ -39,6 +40,7 @@ impl CompressionCodec {
             feature = "deflate",
             feature = "snappy",
             feature = "zstd",
+            feature = "zstd-mzstd",
             feature = "bzip2",
             feature = "xz"
         )),
@@ -89,7 +91,18 @@ impl CompressionCodec {
                     .map_err(|e| AvroError::External(Box::new(e)))?;
                 Ok(out)
             }
-            #[cfg(not(feature = "zstd"))]
+            // The pure-Rust `mzstd` crate; the C library is used when `zstd` is enabled as well.
+            #[cfg(all(feature = "zstd-mzstd", not(feature = "zstd")))]
+            CompressionCodec::ZStandard => {
+                let mut decompressor = mzstd::Decompressor::default();
+                let mut decoder = decompressor.reader(block);
+                let mut out = Vec::new();
+                decoder
+                    .read_to_end(&mut out)
+                    .map_err(|e| AvroError::External(Box::new(e)))?;
+                Ok(out)
+            }
+            #[cfg(not(any(feature = "zstd", feature = "zstd-mzstd")))]
             CompressionCodec::ZStandard => Err(AvroError::ParseError(
                 "ZStandard codec requires zstd feature".to_string(),
             )),
@@ -127,6 +140,7 @@ impl CompressionCodec {
             feature = "deflate",
             feature = "snappy",
             feature = "zstd",
+            feature = "zstd-mzstd",
             feature = "bzip2",
             feature = "xz"
         )),
@@ -174,7 +188,19 @@ impl CompressionCodec {
                     .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
                 Ok(compressed)
             }
-            #[cfg(not(feature = "zstd"))]
+            // The pure-Rust `mzstd` crate; the C library is used when `zstd` is enabled as well.
+            #[cfg(all(feature = "zstd-mzstd", not(feature = "zstd")))]
+            CompressionCodec::ZStandard => {
+                let mut compressor = mzstd::Compressor::new(mzstd::EncoderConfig::new())
+                    .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+                let mut encoder = compressor.writer(Vec::new(), Default::default());
+                encoder.write_all(data)?;
+                let compressed = encoder
+                    .finish()
+                    .map_err(|e| ArrowError::ExternalError(Box::new(e.into_error())))?;
+                Ok(compressed)
+            }
+            #[cfg(not(any(feature = "zstd", feature = "zstd-mzstd")))]
             CompressionCodec::ZStandard => Err(ArrowError::ParseError(
                 "ZStandard codec requires zstd feature".to_string(),
             )),
